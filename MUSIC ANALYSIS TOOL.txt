@@ -1,0 +1,160 @@
+%         MUSIC ANALYSIS TOOL — OPTIMIZED VERSION
+%   Detects: BPM, Key Note, Dominant Frequency
+%   Plots:   Waveform, FFT Spectrum, Energy Envelope,
+%            Chroma Features, Spectrogram
+
+clc; clear; close all;
+
+% STEP 1: LOAD AUDIO FILE
+[filename, pathname] = uigetfile({'*.mp3;*.wav;*.flac;*.ogg', ...
+    'Audio Files (*.mp3, *.wav, *.flac, *.ogg)'}, ...
+    'Select a Song File');
+
+if isequal(filename, 0)
+    disp('No file selected. Exiting.');
+    return;
+end
+
+filepath = fullfile(pathname, filename);
+[y, Fs] = audioread(filepath);
+
+% Convert stereo to mono
+if size(y,2) == 2
+    y = mean(y,2);
+end
+
+% Normalize signal (IMPORTANT)
+y = y / max(abs(y));
+
+fprintf('\n========================================\n');
+fprintf('  File     : %s\n', filename);
+fprintf('  Duration : %.2f seconds\n', length(y)/Fs);
+fprintf('  Sample Rate: %d Hz\n', Fs);
+fprintf('========================================\n');
+
+t = (0:length(y)-1)/Fs;
+
+% STEP 2: WAVEFORM
+figure('Name','Music Analysis Tool','NumberTitle','off', ...
+    'Color',[0.12 0.12 0.15],'Position',[100 100 1200 800]);
+
+subplot(3,2,1);
+plot(t,y,'Color',[0.3 0.8 1]);
+xlabel('Time (s)','Color','w');
+ylabel('Amplitude','Color','w');
+title('Waveform','Color','w');
+set(gca,'Color',[0.18 0.18 0.22],'XColor','w','YColor','w'); grid on;
+
+% STEP 3: FFT (IMPROVED)
+N = 2^nextpow2(length(y));
+Y = fft(y .* hamming(length(y)), N);
+magnitude = abs(Y(1:N/2))/N;
+freq_axis = (0:N/2-1)*(Fs/N);
+
+% Dominant frequency
+[pks, locs] = findpeaks(magnitude,'SortStr','descend');
+dominant_freq = freq_axis(locs(1));
+
+subplot(3,2,2);
+plot(freq_axis/1000,magnitude,'Color',[1 0.6 0.2]);
+xlabel('Frequency (kHz)','Color','w');
+ylabel('Magnitude','Color','w');
+title(sprintf('Spectrum | Dominant: %.1f Hz',dominant_freq),'Color','w');
+xlim([0 12]);
+set(gca,'Color',[0.18 0.18 0.22],'XColor','w','YColor','w'); grid on;
+
+fprintf('  Dominant Frequency: %.2f Hz\n', dominant_freq);
+
+% STEP 4: BPM DETECTION (VECTOR + AUTOCORR)
+frame_size = 2048;
+hop_size   = 512;
+
+frames = buffer(y, frame_size, frame_size-hop_size, 'nodelay');
+energy = sum(frames.^2);
+
+energy_smooth = movmean(energy,5);
+
+% Autocorrelation
+acf = xcorr(energy_smooth - mean(energy_smooth));
+acf = acf(length(acf)/2:end);
+
+[~, locs] = findpeaks(acf,'MinPeakDistance',round(Fs/hop_size*0.3));
+
+if length(locs) > 1
+    BPM = 60 / ((locs(2)-locs(1)) * hop_size / Fs);
+else
+    BPM = 0;
+end
+
+energy_time = (0:length(energy)-1)*hop_size/Fs;
+
+subplot(3,2,3);
+plot(energy_time,energy_smooth,'Color',[0.4 1 0.6]); hold on;
+plot(energy_time(locs),energy_smooth(locs),'rv','MarkerFaceColor','r');
+xlabel('Time (s)','Color','w');
+ylabel('Energy','Color','w');
+title(sprintf('Energy | BPM: %.1f',BPM),'Color','w');
+set(gca,'Color',[0.18 0.18 0.22],'XColor','w','YColor','w'); grid on;
+
+fprintf('  Estimated BPM     : %.2f\n', BPM);
+
+% STEP 5: KEY DETECTION (OPTIMIZED CHROMA)
+note_names = {'C','C#','D','D#','E','F','F#','G','G#','A','A#','B'};
+C4 = 261.63;
+
+chroma = zeros(1,12);
+
+for k = 1:length(freq_axis)
+    if freq_axis(k) > 0
+        note = mod(round(12*log2(freq_axis(k)/C4)),12)+1;
+        chroma(note) = chroma(note) + magnitude(k);
+    end
+end
+
+chroma = chroma / max(chroma);
+
+[~, key_idx] = max(chroma);
+detected_key = note_names{key_idx};
+
+% Major/Minor heuristic
+major_3rd = mod(key_idx+3,12)+1;
+minor_3rd = mod(key_idx+2,12)+1;
+
+if chroma(major_3rd) >= chroma(minor_3rd)
+    key_quality = 'Major';
+else
+    key_quality = 'Minor';
+end
+
+subplot(3,2,4);
+bar(chroma);
+set(gca,'XTick',1:12,'XTickLabel',note_names);
+xlabel('Note','Color','w');
+ylabel('Energy','Color','w');
+title(sprintf('Key: %s %s',detected_key,key_quality),'Color','w');
+set(gca,'Color',[0.18 0.18 0.22],'XColor','w','YColor','w'); grid on;
+
+fprintf('  Detected Key Note : %s %s\n', detected_key, key_quality);
+
+% STEP 6: SPECTROGRAM
+subplot(3,2,[5 6]);
+spectrogram(y,hamming(2048),1024,2048,Fs,'yaxis');
+title('Spectrogram','Color','w');
+ylim([0 10]);
+colormap('jet');
+
+% STEP 7: SUMMARY
+fprintf('\n========================================\n');
+fprintf('         ANALYSIS SUMMARY\n');
+fprintf('========================================\n');
+fprintf('  Song File         : %s\n', filename);
+fprintf('  Duration          : %.2f seconds\n', length(y)/Fs);
+fprintf('  Sample Rate       : %d Hz\n', Fs);
+fprintf('  Dominant Frequency: %.2f Hz\n', dominant_freq);
+fprintf('  Estimated BPM     : %.1f\n', BPM);
+fprintf('  Detected Key      : %s %s\n', detected_key, key_quality);
+fprintf('========================================\n\n');
+
+sgtitle(sprintf('Music Analysis — %s | BPM: %.1f | Key: %s %s | Freq: %.1f Hz', ...
+    filename, BPM, detected_key, key_quality, dominant_freq), ...
+    'Color','w','FontSize',14,'FontWeight','bold');
